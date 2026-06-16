@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 학습 페이스메이커 (졸음 방지 시스템)</title>
+    <style>
+        body {
+            font-family: 'Malgun Gothic', sans-serif;
+            background-color: #f4f6f9;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            margin: 0;
+        }
+        h1 { color: #333; margin-bottom: 5px; }
+        p { color: #666; margin-top: 0; }
+        
+        #webcam-container {
+            position: relative;
+            margin: 20px 0;
+            border: 5px solid #333;
+            border-radius: 10px;
+            overflow: hidden;
+            background-color: #000;
+            width: 400px;
+            height: 400px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        /* 웹캠 영상을 좌우 반전(거울 모드) 처리 및 크기 고정 */
+        #webcam-container canvas {
+            width: 100% !important;
+            height: 100% !important;
+            transform: rotateY(180deg);
+            -webkit-transform:rotateY(180deg);
+            -moz-transform:rotateY(180deg);
+        }
+        #label-container {
+            font-size: 20px;
+            font-weight: bold;
+            margin: 10px 0;
+            padding: 10px 20px;
+            border-radius: 5px;
+            background-color: #fff;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+            min-width: 250px;
+            text-align: center;
+        }
+        .status-normal { color: #2ecc71; }
+        .status-warning { color: #e74c3c; animation: blink 1s infinite; }
+        
+        #counter-box {
+            font-size: 18px;
+            color: #555;
+            margin-bottom: 20px;
+        }
+
+        @keyframes blink {
+            0% { opacity: 1; }
+            50% { opacity: 0.4; }
+            100% { opacity: 1; }
+        }
+    </style>
+</head>
+<body>
+
+    <h1>AI 학습 페이스메이커 ⏰</h1>
+    <p>Teachable Machine을 활용한 졸음 및 멍때림 감지 웹사이트</p>
+
+    <div id="webcam-container">
+        <span style="color: white;">카메라와 AI 모델을 불러오는 중...</span>
+    </div>
+    
+    <div id="label-container">준비 중...</div>
+    <div id="counter-box">경고 스택: <span id="count">0</span> / 30</div>
+
+    <audio id="alarm-sound" src="alarm.mp3" loop></audio>
+
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+    <script type="text/javascript">
+        // 요청하신 Teachable Machine 모델 주소를 연동했습니다.
+        const URL = "https://teachablemachine.withgoogle.com/models/5Sj2pt_P-/";
+
+        let model, webcam, labelContainer, maxPredictions;
+        let alarmAudio = document.getElementById("alarm-sound");
+        
+        let warningCounter = 0;
+        const ALARM_THRESHOLD = 30; // 약 3초 동안 졸거나 멍때리면 알람 발생 (프레임 단위)
+        let isAlarmPlaying = false;
+
+        // 페이지가 켜지자마자 실행되어 카메라와 AI 모델을 로드합니다.
+        async function startSystem() {
+            try {
+                document.getElementById("label-container").innerText = "인공지능 모델 로딩 중...";
+                
+                const modelURL = URL + "model.json";
+                const metadataURL = URL + "metadata.json";
+
+                // 1. AI 모델 로드
+                model = await tmImage.load(modelURL, metadataURL);
+                maxPredictions = model.getTotalClasses();
+
+                // 2. 웹캠 설정 (가로, 세로, 거울모드)
+                const flip = true; 
+                webcam = new tmImage.Webcam(400, 400, flip); 
+                
+                // 3. 웹캠 시작 및 권한 요청
+                await webcam.setup(); 
+                await webcam.play();
+                
+                // 4. 웹캠 화면을 브라우저에 표시
+                document.getElementById("webcam-container").innerHTML = "";
+                document.getElementById("webcam-container").appendChild(webcam.canvas);
+                
+                labelContainer = document.getElementById("label-container");
+                labelContainer.innerText = "감지 시작! 카메라를 정면으로 바라보세요.";
+
+                // 5. 실시간 감지 루프 시작
+                window.requestAnimationFrame(loop);
+
+            } catch (error) {
+                console.error(error);
+                document.getElementById("webcam-container").innerHTML = 
+                    `<span style="color: #ff4d4d; padding: 20px; text-align: center;">
+                        카메라를 켤 수 없습니다.<br>
+                        1. 주소창 왼쪽의 자물쇠 아이콘을 눌러 카메라 권한을 '허용' 해주세요.<br>
+                        2. 로컬 file:// 환경일 경우 주소 보안 제한이 있을 수 있습니다.
+                     </span>`;
+                document.getElementById("label-container").innerText = "오류 발생";
+            }
+        }
+
+        async function loop() {
+            webcam.update(); // 웹캠 프레임 업데이트
+            await predict();
+            window.requestAnimationFrame(loop);
+        }
+
+        // 실시간 인공지능 예측 수행
+        async function predict() {
+            const prediction = await model.predict(webcam.canvas);
+            
+            let highestIndex = 0;
+            let highestProb = 0;
+            
+            for (let i = 0; i < maxPredictions; i++) {
+                if (prediction[i].probability > highestProb) {
+                    highestProb = prediction[i].probability;
+                    highestIndex = i;
+                }
+            }
+
+            const currentStatus = prediction[highestIndex].className; // 예측된 상태 이름
+            const confidence = (highestProb * 100).toFixed(0); // 확신도 (%)
+
+            // 모델의 클래스명 검사 (졸음, 멍, Sleep, Blank 등 감지)
+            if (currentStatus.includes("Sleep") || currentStatus.includes("Blank") || currentStatus.includes("졸음") || currentStatus.includes("멍")) {
+                warningCounter++;
+                labelContainer.innerHTML = `<span class="status-warning">⚠️ 위험: ${currentStatus} 중 (${confidence}%)</span>`;
+            } else {
+                warningCounter = 0;
+                labelContainer.innerHTML = `<span class="status-normal">✅ 정상: 집중 상태 (${confidence}%)</span>`;
+                
+                if (isAlarmPlaying) {
+                    alarmAudio.pause();
+                    alarmAudio.currentTime = 0;
+                    isAlarmPlaying = false;
+                }
+            }
+
+            document.getElementById("count").innerText = warningCounter;
+
+            // 졸음 스택이 채워지면 알람 재생
+            if (warningCounter >= ALARM_THRESHOLD) {
+                labelContainer.innerHTML = `<span class="status-warning">🚨 일어나세요!!! 🚨</span>`;
+                if (!isAlarmPlaying) {
+                    // 브라우저에 따라 첫 소리 재생 시 상호작용(화면 클릭)이 필요할 수 있습니다.
+                    alarmAudio.play().catch(e => {
+                        console.log("오디오 자동 재생이 제한되었습니다. 화면을 한 번 클릭해 주세요.");
+                    });
+                    isAlarmPlaying = true;
+                }
+            }
+        }
+
+        // 페이지 로드가 완료되면 자동으로 시스템을 시작합니다.
+        window.onload = startSystem;
+    </script>
+</body>
+</html>
